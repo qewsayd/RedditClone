@@ -147,7 +147,8 @@ public class PostsController : ControllerBase
         if (post is null)
             return NotFound();
 
-        if (post.AuthorId != userId.Value)
+        var isCommunityModerator = _db.Communities.Any(c => c.Id == post.CommunityId && c.OwnerId == userId.Value);
+        if (post.AuthorId != userId.Value && !isCommunityModerator)
             return Forbid("Вы можете удалять только свои публикации.");
 
         _db.Posts.Remove(post);

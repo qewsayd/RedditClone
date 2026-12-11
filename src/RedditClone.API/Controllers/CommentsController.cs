@@ -65,6 +65,9 @@ public class CommentsController : ControllerBase
         if (post is null)
             return BadRequest("Публикация не найдена.");
 
+        if (request.ParentCommentId.HasValue && !_db.Comments.Any(c => c.Id == request.ParentCommentId.Value && c.PostId == request.PostId))
+            return BadRequest("Ответ можно добавить только к комментарию этой публикации.");
+
         var comment = new Comment
         {
             Content = request.Content,
@@ -117,7 +120,11 @@ public class CommentsController : ControllerBase
         if (comment is null)
             return NotFound();
 
-        if (comment.AuthorId != userId.Value)
+        var isCommunityModerator = _db.Posts
+            .Where(p => p.Id == comment.PostId)
+            .Join(_db.Communities, p => p.CommunityId, c => c.Id, (p, c) => c.OwnerId)
+            .Any(ownerId => ownerId == userId.Value);
+        if (comment.AuthorId != userId.Value && !isCommunityModerator)
             return Forbid("Вы можете удалять только свои комментарии.");
 
         _db.Comments.Remove(comment);
