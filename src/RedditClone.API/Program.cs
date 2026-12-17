@@ -20,7 +20,8 @@ builder.Services.AddDbContext<AppDbContext>((services, options) =>
 
 // Каждый уровень ответов включает и массив Replies, и объект комментария.
 // Стандартной глубины MVC (32) недостаточно для цепочки из 16 ответов.
-builder.Services.AddControllers().AddJsonOptions(options => options.JsonSerializerOptions.MaxDepth = 64)
+builder.Services.AddControllers(options => options.InputFormatters.Add(new GalleryFormFormatter()))
+    .AddJsonOptions(options => options.JsonSerializerOptions.MaxDepth = 64)
     .ConfigureApiBehaviorOptions(options =>
 {
     options.InvalidModelStateResponseFactory = _ =>
@@ -59,6 +60,13 @@ if (app.Environment.IsDevelopment())
 }
 app.UseExceptionHandler(error => error.Run(async context =>
 {
+    if (context.Features.Get<Microsoft.AspNetCore.Diagnostics.IExceptionHandlerFeature>()?.Error
+        is BadHttpRequestException { StatusCode: StatusCodes.Status413PayloadTooLarge })
+    {
+        context.Response.StatusCode = StatusCodes.Status413PayloadTooLarge;
+        await context.Response.WriteAsJsonAsync(new { message = "Слишком большой объём вложений." });
+        return;
+    }
     context.Response.StatusCode = StatusCodes.Status500InternalServerError;
     await context.Response.WriteAsJsonAsync(new { message = "Не удалось выполнить операцию. Попробуйте ещё раз." });
 }));

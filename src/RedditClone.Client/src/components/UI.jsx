@@ -102,10 +102,10 @@ export function BackLink({ to = '/', children = 'К ленте' }) {
   return <Link to={to} className="back"><ArrowLeft size={17}/>{children}</Link>;
 }
 
-export function Picture({ src, alt, className = '' }) {
+export function Picture({ src, alt, className = '', loading }) {
   const [error, setError] = useState('');
   if (src === error || !src) return <span className="image-error"><ImageOff size={20}/>Не удалось загрузить изображение</span>;
-  return <img src={src} alt={alt} referrerPolicy="no-referrer" className={className} onError={() => setError(src)} />;
+  return <img src={src} alt={alt} loading={loading} referrerPolicy="no-referrer" className={className} onError={() => setError(src)} />;
 }
 
 export function Menu({ label, button, children, className = 'icon-btn' }) {

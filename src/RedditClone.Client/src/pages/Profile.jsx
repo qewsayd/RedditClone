@@ -8,6 +8,7 @@ import useResource from '../useResource';
 import { Avatar, Blank, Dialog, Failure, InlineError, Loading, Time, postCount, commentCount } from '../components/UI';
 import { CommunityList } from '../components/Layout';
 import ImageField from '../components/ImageField';
+import Gallery from '../components/Gallery';
 import Feed from '../components/Feed';
 
 function ProfileEditor({ profile, close, done }) {
@@ -29,7 +30,7 @@ function ProfileEditor({ profile, close, done }) {
   }
   return <Dialog title="Редактировать профиль" close={close}>
     <form className="editor" onSubmit={submit}>
-      <ImageField value={image} change={setImage} reading={reading} setReading={setReading} avatar/>
+      <ImageField value={image} change={setImage} reading={reading} setReading={setReading}/>
       <label>О себе<textarea className="input" name="bio" defaultValue={profile.bio || ''} maxLength={500}
         rows={4} placeholder="Чем вы увлекаетесь?"/></label>
       <InlineError error={error}/>
@@ -47,13 +48,15 @@ function UserComments({ id }) {
   if (!comments.data) return <Loading/>;
   if (comments.data.length === 0) return <Blank title="Комментариев пока нет" icon={MessageCircle}/>;
   return <div className="stack">
-    {comments.data.map(comment => <Link className="panel activity" key={comment.id}
-      to={'/posts/' + comment.postId + '#comment-' + comment.id}>
-      <div className="meta">{comment.communityTitle} · <Time date={comment.createdAt}/></div>
-      <h3>{comment.postTitle}</h3>
-      <p>{comment.content}</p>
+    {comments.data.map(comment => <article className="panel activity" key={comment.id}>
+      <Link to={'/posts/' + comment.postId + '#comment-' + comment.id}>
+        <div className="meta">{comment.communityTitle} · <Time date={comment.createdAt}/></div>
+        <h3>{comment.postTitle}</h3>
+        <p>{comment.content}</p>
+      </Link>
+      <Gallery item={comment} compact/>
       <small><ArrowBigUp size={17}/>{comment.score}</small>
-    </Link>)}
+    </article>)}
   </div>;
 }
 

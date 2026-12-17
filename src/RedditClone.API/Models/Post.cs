@@ -5,7 +5,8 @@ public class Post
     public int Id { get; set; }
     public string Title { get; set; } = string.Empty;
     public string? Content { get; set; } // текст поста
-    public string? ImageUrl { get; set; } // ссылка на изображение
+    public string? ImageUrl { get; set; } // первая фотография для прежних клиентов
+    public List<string> ImageUrls { get; set; } = [];
     public string? LinkUrl { get; set; } // внешняя ссылка
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public int Score { get; set; } // рейтинг (upvotes - downvotes)

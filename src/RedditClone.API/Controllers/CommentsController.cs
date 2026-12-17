@@ -36,8 +36,8 @@ public sealed class CommentsController(AppDbContext db) : ApiControllerBase
         return comments;
     }
 
-    [Authorize, HttpPost]
-    public IActionResult Create(CommentRequest request)
+    [Authorize, HttpPost, RequestSizeLimit(Media.CommentBodyLimit)]
+    public async Task<IActionResult> Create([FromBody] CommentRequest request)
     {
         var content = Optional(request.Content);
         if (content is null || content.Length > 5000) return BadRequest("Введите комментарий до 5000 символов.");
@@ -62,14 +62,16 @@ public sealed class CommentsController(AppDbContext db) : ApiControllerBase
             PostId = request.PostId, AuthorId = Viewer, Content = content,
             ParentCommentId = request.ParentCommentId
         };
+        if (await Media.UpdateGallery(db, comment.ImageUrls, request, Media.CommentLimit,
+            HttpContext.RequestAborted) is { } error) return BadRequest(error);
         db.Comments.Add(comment);
         db.SaveChanges();
         tx.Commit();
         return Ok(db.Comments.Where(c => c.Id == comment.Id).ForReader(Viewer).Single());
     }
 
-    [Authorize, HttpPut("{id:int}")]
-    public IActionResult Update(int id, CommentRequest request)
+    [Authorize, HttpPut("{id:int}"), RequestSizeLimit(Media.CommentBodyLimit)]
+    public async Task<IActionResult> Update(int id, [FromBody] CommentRequest request)
     {
         var content = Optional(request.Content);
         if (content is null || content.Length > 5000) return BadRequest("Введите комментарий до 5000 символов.");
@@ -77,6 +79,8 @@ public sealed class CommentsController(AppDbContext db) : ApiControllerBase
         var comment = db.Comments.Find(id);
         if (comment is null || comment.IsDeleted) return NotFound("Комментарий не найден.");
         if (comment.AuthorId != Viewer) return Forbid();
+        if (await Media.UpdateGallery(db, comment.ImageUrls, request, Media.CommentLimit,
+            HttpContext.RequestAborted) is { } error) return BadRequest(error);
         comment.Content = content;
         db.SaveChanges();
         tx.Commit();
@@ -95,7 +99,9 @@ public sealed class CommentsController(AppDbContext db) : ApiControllerBase
             if (!db.CanModerate(groupId, Viewer)) return Forbid();
         }
 
-        // Ответы других участников остаются на своём месте даже после удаления текста.
+        foreach (var url in comment.ImageUrls) Media.RemoveLocal(db, url);
+        comment.ImageUrls.Clear();
+        // Ответы других участников остаются на своём месте даже после удаления комментария.
         if (db.Comments.Any(c => c.ParentCommentId == id))
         {
             comment.IsDeleted = true;
@@ -120,4 +126,4 @@ public sealed class CommentsController(AppDbContext db) : ApiControllerBase
     }
 }
 
-public record CommentRequest(string? Content, int PostId = 0, int? ParentCommentId = null);
+public record CommentRequest(string? Content, int PostId = 0, int? ParentCommentId = null) : GalleryRequest;

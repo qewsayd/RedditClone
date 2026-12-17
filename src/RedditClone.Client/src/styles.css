@@ -350,7 +350,6 @@ textarea.input { resize: vertical; min-height: 80px; }
 .image-input { display: flex; gap: 9px; align-items: center; }
 .image-input .input { flex: 1; }
 .image-input .btn { font-size: 13px; min-height: 46px; border-radius: 11px; }
-.preview-image { width: 100%; object-fit: contain; border-radius: 11px; max-height: 280px; margin-top: 6px; background: var(--secondary); }
 .preview-avatar { height: 66px; width: 66px; border-radius: 50%; object-fit: cover; }
 
 /* Обратная связь */

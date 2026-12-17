@@ -6,38 +6,44 @@ import { useLoginLink, useSite } from '../site';
 import useResource from '../useResource';
 import { Avatar, Failure, InlineError, Loading, Time } from './UI';
 import { Vote } from './PostCard';
+import { usePhotos } from '../photos';
+import PhotoPicker from './PhotoPicker';
+import Gallery from './Gallery';
 
 function CommentEditor({ postId, parent, editing, done, cancel }) {
   const [text, setText] = useState(editing?.content || '');
+  const photos = usePhotos(editing, 5);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const placeholder = editing ? 'Текст комментария' : parent ? 'Ответ для ' + parent.author.username : 'Напишите комментарий…';
   async function submit(e) {
     e.preventDefault();
-    if (busy || !text.trim()) return;
+    if (busy || photos.reading || !text.trim()) return;
+    const data = editing ? { content: text } : { content: text, postId, parentCommentId: parent?.id || null };
     setBusy(true);
     setError('');
     try {
-      if (editing) await api.put('/comments/' + editing.id, { content: text });
-      else await api.post('/comments', { content: text, postId, parentCommentId: parent?.id || null });
+      if (!await photos.save('/comments', editing?.id, data)) return;
       setText('');
+      photos.reset();
       done();
     } catch (error) { setError(errorText(error)); }
     finally { setBusy(false); }
   }
   return <form className="comment-box" onSubmit={submit}>
-    <textarea rows={2} maxLength={5000} value={text} placeholder={placeholder} aria-label={placeholder}
+    <textarea rows={2} maxLength={5000} value={text} placeholder={placeholder} aria-label={placeholder} disabled={busy}
+      onPaste={photos.paste}
       autoFocus={!!cancel} onChange={event => setText(event.target.value)} onKeyDown={event => {
         if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) event.currentTarget.form.requestSubmit();
         if (event.key === 'Escape') cancel?.();
       }}/>
     <InlineError error={error}/>
-    <div className="buttons">
-      {cancel && <button className="btn quiet small" type="button" onClick={cancel}>Отмена</button>}
-      <button className="btn primary small" disabled={!text.trim() || busy}>
+    <PhotoPicker photos={photos} busy={busy} compact>
+      {cancel && <button className="btn quiet small" type="button" disabled={busy} onClick={cancel}>Отмена</button>}
+      <button className="btn primary small" disabled={!text.trim() || busy || photos.reading}>
         {busy ? 'Отправка…' : editing ? 'Сохранить' : parent ? 'Ответить' : 'Отправить'}
       </button>
-    </div>
+    </PhotoPicker>
   </form>;
 }
 
@@ -47,8 +53,8 @@ function Comment({ item, reload, change, depth = 0 }) {
   const login = useLoginLink();
   const profile = '/users/' + item.authorId;
   async function remove() {
-    const message = item.replies.length ? 'Текст исчезнет, а ответы других участников останутся в обсуждении.'
-      : 'Восстановить текст после удаления не получится.';
+    const message = item.replies.length ? 'Комментарий и его вложения исчезнут. Ответы других участников останутся.'
+      : 'Восстановить комментарий и его вложения после удаления не получится.';
     if (!await confirm('Удалить комментарий?', message)) return;
     try {
       await api.delete('/comments/' + item.id);
@@ -62,7 +68,10 @@ function Comment({ item, reload, change, depth = 0 }) {
         <Link to={profile}><Avatar person={item.author} size={29}/>{item.author.username}</Link>
         <span>·</span><Time date={item.createdAt}/>
       </div>
-      {mode !== 'edit' && <p className="comment-text">{item.content}</p>}
+      {mode !== 'edit' && <>
+        <p className="comment-text">{item.content}</p>
+        <Gallery item={item} compact/>
+      </>}
       <div className="comment-actions">
         <Vote item={item} kind="comment" onChange={data => change(item.id, data)}/>
         {depth < 16 && (user

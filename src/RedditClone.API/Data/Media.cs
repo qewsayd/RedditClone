@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using RedditClone.API.Models;
 
 namespace RedditClone.API.Data;
@@ -5,6 +6,11 @@ namespace RedditClone.API.Data;
 public static class Media
 {
     private const int MaxBytes = 5 * 1024 * 1024;
+    public const int PostLimit = 10;
+    public const int CommentLimit = 5;
+    // Учитываем также JSON-клиенты с кодированием в base64.
+    public const int PostBodyLimit = PostLimit * 7_000_000 + 256_000;
+    public const int CommentBodyLimit = CommentLimit * 7_000_000 + 256_000;
     private const string Prefix = "/api/images/";
 
     public static bool IsWebAddress(string value) =>
@@ -14,8 +20,60 @@ public static class Media
         !string.IsNullOrEmpty(url.Host) && string.IsNullOrEmpty(url.UserInfo) &&
         !value.Any(char.IsControl);
 
-    // Адрес из внешнего источника открывает браузер. Локальный файл хранится в той же
-    // транзакции SQLite, что и публикация или аватар, без временных файлов на сервере.
+    // У каждой записи свои файлы. Сохранить /api/images/... разрешено только
+    // из её прежнего списка, чтобы удаление не затрагивало чужие вложения.
+    public static async Task<string?> UpdateGallery(AppDbContext db, List<string> current,
+        GalleryRequest request, int limit, CancellationToken cancellation)
+    {
+        var inputs = request.ImageUrls;
+        var files = request.Files;
+        if (inputs?.Length > limit || files?.Count > limit)
+            return $"Можно прикрепить до {limit} фотографий.";
+        if ((inputs?.Count(value => value == "upload") ?? 0) != (files?.Count ?? 0))
+            return "Проверьте выбранные файлы и повторите отправку.";
+        if (inputs is null) return null;
+
+        var next = new List<string>(inputs.Length);
+        var index = 0;
+        foreach (var value in inputs)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "Укажите адрес фотографии или выберите файл.";
+            var input = value.Trim();
+            if (value == "upload")
+            {
+                var file = files![index++];
+                if (file.Length is <= 0 or > MaxBytes)
+                    return "Размер каждой фотографии должен быть от 1 байта до 5 МБ.";
+                var bytes = new byte[(int)file.Length];
+                await using var stream = file.OpenReadStream();
+                await stream.ReadExactlyAsync(bytes, cancellation);
+                var mime = ImageType(bytes);
+                if (mime is null || !string.Equals(file.ContentType, mime, StringComparison.OrdinalIgnoreCase))
+                    return "Выберите файл PNG, JPEG, GIF или WebP.";
+                next.Add(Store(db, mime, bytes));
+            }
+            else if (current.Contains(input)) next.Add(input);
+            else
+            {
+                if (!TrySetImage(db, null, input, out var saved, out var error)) return error;
+                next.Add(saved!);
+            }
+        }
+        if (next.Distinct().Count() != next.Count) return "Эта фотография уже добавлена.";
+        foreach (var removed in current.Except(next)) RemoveLocal(db, removed);
+        current.Clear();
+        current.AddRange(next);
+        return null;
+    }
+
+    private static string Store(AppDbContext db, string mime, byte[] bytes)
+    {
+        var image = new UploadedImage { MimeType = mime, Data = bytes };
+        db.Images.Add(image);
+        return Prefix + image.Id;
+    }
+
+    // Внешний адрес открывает браузер. Файлы сохраняются вместе с записью.
     public static bool TrySetImage(AppDbContext db, string? old, string? input, out string? url, out string? error)
     {
         url = string.IsNullOrWhiteSpace(input) ? null : input.Trim();
@@ -49,9 +107,7 @@ public static class Media
                 return false;
             }
             Array.Resize(ref bytes, size);
-            var image = new UploadedImage { MimeType = mime, Data = bytes };
-            db.Images.Add(image);
-            url = Prefix + image.Id;
+            url = Store(db, mime, bytes);
         }
         else if (url is not null && !IsWebAddress(url))
         {
@@ -77,5 +133,17 @@ public static class Media
         if (url?.StartsWith(Prefix, StringComparison.Ordinal) == true &&
             Guid.TryParse(url[Prefix.Length..], out var key))
             db.Images.Remove(new UploadedImage { Id = key });
+    }
+
+    // При каскадном удалении комментариев их фотографии тоже нужно убрать.
+    public static void RemovePostImages(AppDbContext db, Post post)
+    {
+        var comments = db.Comments.Where(c => c.PostId == post.Id)
+            .Select(c => c.ImageUrls).AsEnumerable().SelectMany(urls => urls);
+        var ids = new HashSet<Guid>();
+        foreach (var url in post.ImageUrls.Concat(comments))
+            if (url.StartsWith(Prefix, StringComparison.Ordinal) &&
+                Guid.TryParse(url[Prefix.Length..], out var key)) ids.Add(key);
+        if (ids.Count > 0) db.Images.Where(image => ids.Contains(image.Id)).ExecuteDelete();
     }
 }

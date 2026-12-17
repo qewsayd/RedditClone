@@ -6,6 +6,7 @@ import App from './App';
 import '@fontsource-variable/inter/index.css';
 import './styles.css';
 import './mobile.css';
+import './photos.css';
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>

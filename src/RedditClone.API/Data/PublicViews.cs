@@ -12,12 +12,12 @@ public record CommunityView(
     bool IsSubscribed, bool IsOwner, bool CanModerate);
 
 public record PostView(
-    int Id, string Title, string? Content, string? ImageUrl, string? LinkUrl, DateTime CreatedAt,
+    int Id, string Title, string? Content, string? ImageUrl, List<string> ImageUrls, string? LinkUrl, DateTime CreatedAt,
     int AuthorId, UserSummary Author, int CommunityId, CommunitySummary Community,
     int Score, int UserVote, int CommentCount, bool IsSaved, bool CanEdit, bool CanDelete);
 
 public record CommentView(
-    int Id, int PostId, int? ParentCommentId, string Content, DateTime CreatedAt,
+    int Id, int PostId, int? ParentCommentId, string Content, List<string> ImageUrls, DateTime CreatedAt,
     int? AuthorId, UserSummary? Author, int Score, int UserVote, bool IsDeleted, bool CanEdit, bool CanDelete)
 {
     public List<CommentView> Replies { get; } = new();
@@ -34,7 +34,7 @@ public static class PublicViews
 
     public static IQueryable<PostView> ForReader(this IQueryable<Post> query, int viewer)
         => query.AsNoTracking().Select(p => new PostView(
-            p.Id, p.Title, p.Content, p.ImageUrl, p.LinkUrl, p.CreatedAt,
+            p.Id, p.Title, p.Content, p.ImageUrl, p.ImageUrls, p.LinkUrl, p.CreatedAt,
             p.AuthorId, new UserSummary(p.AuthorId, p.Author.Username, p.Author.AvatarUrl),
             p.CommunityId, new CommunitySummary(p.CommunityId, p.Community.Name, p.Community.Title, p.Community.OwnerId),
             p.Score, p.Votes.Where(v => v.UserId == viewer).Select(v => v.Value).FirstOrDefault(),
@@ -43,7 +43,7 @@ public static class PublicViews
 
     public static IQueryable<CommentView> ForReader(this IQueryable<Comment> query, int viewer)
         => query.AsNoTracking().Select(c => new CommentView(
-            c.Id, c.PostId, c.ParentCommentId, c.Content, c.CreatedAt,
+            c.Id, c.PostId, c.ParentCommentId, c.Content, c.ImageUrls, c.CreatedAt,
             c.IsDeleted ? null : c.AuthorId,
             c.IsDeleted ? null : new UserSummary(c.AuthorId, c.Author.Username, c.Author.AvatarUrl),
             c.Score, c.Votes.Where(v => v.UserId == viewer).Select(v => v.Value).FirstOrDefault(),

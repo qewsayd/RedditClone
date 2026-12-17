@@ -56,20 +56,20 @@ public sealed class PostsController(AppDbContext db) : ApiControllerBase
     public IActionResult GetByCommunity(int communityId, [FromQuery] string sort = "new")
         => GetAll(sort, communityId: communityId);
 
-    [Authorize, HttpPost, RequestSizeLimit(8_000_000)]
-    public IActionResult Create(PostRequest request)
+    [Authorize, HttpPost, RequestSizeLimit(Media.PostBodyLimit)]
+    public async Task<IActionResult> Create([FromBody] PostRequest request)
     {
         if (!db.Communities.Any(c => c.Id == request.CommunityId))
             return BadRequest("Выберите существующее сообщество.");
         var post = new Post { AuthorId = Viewer, CommunityId = request.CommunityId };
-        if (Apply(post, request) is { } error) return BadRequest(error);
+        if (await Apply(post, request) is { } error) return BadRequest(error);
         db.Posts.Add(post);
         db.SaveChanges();
         return GetById(post.Id);
     }
 
-    [Authorize, HttpPut("{id:int}"), RequestSizeLimit(8_000_000)]
-    public IActionResult Update(int id, PostRequest request)
+    [Authorize, HttpPut("{id:int}"), RequestSizeLimit(Media.PostBodyLimit)]
+    public async Task<IActionResult> Update(int id, [FromBody] PostRequest request)
     {
         using var tx = db.Database.BeginTransaction();
         var post = db.Posts.Find(id);
@@ -77,13 +77,13 @@ public sealed class PostsController(AppDbContext db) : ApiControllerBase
         if (post.AuthorId != Viewer) return Forbid();
         if (request.CommunityId != 0 && request.CommunityId != post.CommunityId)
             return BadRequest("Нельзя перенести пост в другое сообщество.");
-        if (Apply(post, request) is { } error) return BadRequest(error);
+        if (await Apply(post, request) is { } error) return BadRequest(error);
         db.SaveChanges();
         tx.Commit();
         return GetById(id);
     }
 
-    private string? Apply(Post post, PostRequest request)
+    private async Task<string?> Apply(Post post, PostRequest request)
     {
         var title = Optional(request.Title);
         if (title is null || title.Length > 200) return "Введите заголовок до 200 символов.";
@@ -91,11 +91,19 @@ public sealed class PostsController(AppDbContext db) : ApiControllerBase
         var link = Optional(request.LinkUrl);
         if (link is not null && !Media.IsWebAddress(link))
             return "Укажите ссылку, начинающуюся с https:// или http://.";
-        if (!Media.TrySetImage(db, post.ImageUrl, request.ImageUrl, out var image, out var error))
-            return error;
+        // Старые клиенты передают только обложку. Оставляем остальные снимки на месте.
+        if (request.ImageUrls is null && request.HasCover)
+        {
+            var cover = Optional(request.ImageUrl);
+            var urls = post.ImageUrls.Skip(1).ToList();
+            if (cover is not null) urls.Insert(0, cover);
+            request = request with { ImageUrls = urls.ToArray() };
+        }
+        if (await Media.UpdateGallery(db, post.ImageUrls, request, Media.PostLimit,
+            HttpContext.RequestAborted) is { } error) return error;
         post.Title = title;
         post.Content = Optional(request.Content);
-        post.ImageUrl = image;
+        post.ImageUrl = post.ImageUrls.FirstOrDefault();
         post.LinkUrl = link;
         return null;
     }
@@ -111,7 +119,7 @@ public sealed class PostsController(AppDbContext db) : ApiControllerBase
         // У старых баз связь ответа с родителем имеет ON DELETE RESTRICT.
         db.Comments.Where(c => c.PostId == id && c.ParentCommentId != null)
             .ExecuteUpdate(u => u.SetProperty(c => c.ParentCommentId, (int?)null));
-        Media.RemoveLocal(db, post.ImageUrl);
+        Media.RemovePostImages(db, post);
         db.Posts.Remove(post);
         db.SaveChanges();
         tx.Commit();
@@ -134,4 +142,13 @@ public sealed class PostsController(AppDbContext db) : ApiControllerBase
     }
 }
 
-public record PostRequest(string? Title, string? Content, string? ImageUrl, string? LinkUrl, int CommunityId = 0);
+public record PostRequest(string? Title, string? Content, string? LinkUrl, int CommunityId = 0) : GalleryRequest
+{
+    private readonly string? cover;
+    internal bool HasCover { get; private init; }
+    public string? ImageUrl
+    {
+        get => cover;
+        init { cover = value; HasCover = true; }
+    }
+}

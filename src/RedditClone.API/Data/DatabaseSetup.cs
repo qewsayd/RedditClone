@@ -86,6 +86,19 @@ public static class DatabaseSetup
         if (!Exists("SELECT 1 FROM pragma_table_info('Comments') WHERE name='IsDeleted'"))
             db.Database.ExecuteSqlRaw("ALTER TABLE Comments ADD COLUMN IsDeleted INTEGER NOT NULL DEFAULT 0;");
 
+        // EF Core хранит упорядоченные списки URL в SQLite как JSON. Переносим
+        // только ссылки, без копирования изображений или изменения их адресов.
+        if (!Exists("SELECT 1 FROM pragma_table_info('Posts') WHERE name='ImageUrls'"))
+        {
+            db.Database.ExecuteSqlRaw("""
+                ALTER TABLE Posts ADD COLUMN ImageUrls TEXT NOT NULL DEFAULT '[]';
+                UPDATE Posts SET ImageUrls = json_array(ImageUrl)
+                WHERE ImageUrl IS NOT NULL AND trim(ImageUrl) <> '';
+                """);
+        }
+        if (!Exists("SELECT 1 FROM pragma_table_info('Comments') WHERE name='ImageUrls'"))
+            db.Database.ExecuteSqlRaw("ALTER TABLE Comments ADD COLUMN ImageUrls TEXT NOT NULL DEFAULT '[]';");
+
         db.Database.ExecuteSqlRaw("""
             CREATE TABLE IF NOT EXISTS CommunityModerators (
                 CommunityId INTEGER NOT NULL REFERENCES Communities(Id) ON DELETE CASCADE,

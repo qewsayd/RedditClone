@@ -1,9 +1,10 @@
 import { useId, useRef, useState } from 'react';
 import { ImagePlus, X } from 'lucide-react';
 import { imageUrl } from '../api';
+import { PHOTO_TYPES, fileError } from '../photos';
 import { InlineError, Picture } from './UI';
 
-export default function ImageField({ value, change, reading, setReading, avatar = false }) {
+export default function ImageField({ value, change, reading, setReading }) {
   const id = useId();
   const choose = useRef(null);
   const [error, setError] = useState('');
@@ -14,10 +15,8 @@ export default function ImageField({ value, change, reading, setReading, avatar 
     e.target.value = '';
     if (!file) return;
     setError('');
-    if (!file.size) return setError('Файл пуст. Выберите другое изображение.');
-    if (file.size > 5 * 1024 * 1024) return setError('Выберите файл размером до 5 МБ.');
-    if (!['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type))
-      return setError('Поддерживаются только PNG, JPEG, GIF и WebP.');
+    const problem = fileError(file);
+    if (problem) return setError(problem);
     const reader = new FileReader();
     setReading(true);
     reader.onload = async () => {
@@ -38,13 +37,13 @@ export default function ImageField({ value, change, reading, setReading, avatar 
   }
 
   return <div className="image-field">
-    <label htmlFor={id}>{avatar ? 'Аватар' : 'Изображение'}</label>
+    <label htmlFor={id}>Аватар</label>
     <div className="image-input">
-      {!local && <input id={id} className="input" name={avatar ? 'avatarUrl' : 'imageUrl'} maxLength={2048}
+      {!local && <input id={id} className="input" name="avatarUrl" maxLength={2048}
         value={value} onChange={event => { setError(''); change(event.target.value); }}
         placeholder="https://…" type="url" disabled={reading}/>}
-      <input hidden ref={choose} type="file" accept="image/png,image/jpeg,image/gif,image/webp" onChange={select}
-        aria-label={avatar ? 'Загрузить аватар' : 'Загрузить изображение'}/>
+      <input hidden ref={choose} type="file" accept={PHOTO_TYPES.join(',')} onChange={select}
+        aria-label="Загрузить аватар"/>
       <button type="button" className="btn secondary" disabled={reading} onClick={() => choose.current.click()}>
         <ImagePlus size={18}/>{reading ? 'Чтение…' : local ? 'Заменить' : 'Выбрать файл'}
       </button>
@@ -53,6 +52,6 @@ export default function ImageField({ value, change, reading, setReading, avatar 
     </div>
     <small>PNG, JPEG, GIF или WebP до 5 МБ</small>
     <InlineError error={error}/>
-    {src && <Picture src={src} className={avatar ? 'preview-avatar' : 'preview-image'} alt="Предпросмотр изображения"/>}
+    {src && <Picture src={src} className="preview-avatar" alt="Предпросмотр изображения"/>}
   </div>;
 }

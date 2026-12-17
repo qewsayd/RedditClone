@@ -54,13 +54,14 @@ async function stop() {
 }
 
 async function request(path, user = null, body = undefined, status = 200, method = body === undefined ? 'GET' : 'POST') {
+  const multipart = body instanceof FormData;
   const response = await fetch(origin + '/api/' + path, {
     method, signal: AbortSignal.timeout(12000),
     headers: {
-      'Content-Type': 'application/json',
+      ...(!multipart && { 'Content-Type': 'application/json' }),
       ...(user ? { Authorization: 'Bearer ' + user.token } : {})
     },
-    body: body === undefined ? undefined : JSON.stringify(body)
+    body: multipart ? body : JSON.stringify(body)
   });
   const result = await response.text();
   checks++;
@@ -100,6 +101,101 @@ async function account(username) {
   const email = username + '@example.com';
   await request('auth/register', null, { username, email, password });
   return request('auth/login', null, { username, password });
+}
+
+function upload(payload, ...files) {
+  const form = new FormData();
+  form.append('payload', JSON.stringify(payload));
+  files.forEach((file, i) => form.append('files', file, 'photo-' + i + '.png'));
+  return form;
+}
+
+async function checkImage(url, status) {
+  assert.match(url, /^\/api\/images\//);
+  const response = await fetch(origin + url);
+  checks++;
+  assert.equal(response.status, status);
+  if (status === 200) assert.equal(response.headers.get('content-type'), 'image/png');
+  await response.arrayBuffer();
+}
+
+async function checkGallery(communityId, author, guest, moderator, sample) {
+  const file = new Blob([Buffer.from(sample.split(',')[1], 'base64')], { type: 'image/png' });
+  const link = 'https://example.com/image.jpg';
+  const fields = { title: 'Галерея', communityId };
+  const body = { ...fields, imageUrls: ['upload', link, 'upload'] };
+  await request('posts', author, upload(body, file), 400);
+  await request('posts', author, upload(body, file, new Blob(['text'], { type: 'image/png' })), 400);
+  await request('posts', author, upload(body, file, new Blob([file, Buffer.alloc(5 * 1024 * 1024)], { type: 'image/png' })), 400);
+  await request('posts', author, { ...fields, imageUrls: Array(11).fill(sample) }, 400);
+  await request('posts', author, { ...fields, imageUrls: [null] }, 400);
+  assert.deepEqual(await request('posts?q=' + encodeURIComponent(fields.title)), []);
+  const post = await request('posts', author, upload(body, file, file));
+  const [first, external, last] = post.imageUrls;
+  assert.equal(post.imageUrl, first);
+  assert.equal(external, link);
+  assert.notEqual(first, last);
+  await checkImage(first, 200);
+  await checkImage(last, 200);
+  const path = 'posts/' + post.id;
+  assert.deepEqual((await request('posts?limit=1'))[0].imageUrls, post.imageUrls);
+  await put(path, guest, { ...fields, imageUrls: [] }, 403);
+  await request('posts', author, { ...fields, imageUrls: [first] }, 400);
+  await put(path, author, { ...fields, imageUrls: [first, first] }, 400);
+  assert.deepEqual((await put(path, author, { ...fields, imageUrl: first })).imageUrls, post.imageUrls);
+  const edit = await put(path, author, upload({ ...fields, imageUrls: [last, 'upload'] }, file));
+  assert.equal(edit.imageUrl, last);
+  assert.equal(edit.imageUrls[0], last);
+  await checkImage(first, 404);
+  await checkImage(edit.imageUrls[1], 200);
+  assert.deepEqual((await put(path, author, fields)).imageUrls, edit.imageUrls);
+
+  const params = { postId: post.id, content: 'Два снимка', imageUrls: ['upload', 'upload'] };
+  await request('comments', guest, { ...params, imageUrls: [last] }, 400);
+  await request('comments', guest, { ...params, imageUrls: Array(6).fill(sample) }, 400);
+  await request('comments', guest, { ...params, content: ' ', imageUrls: [sample] }, 400);
+  const root = await request('comments', guest, upload(params, file, file));
+  const commentPath = 'comments/' + root.id;
+  assert.equal(root.imageUrls.length, 2);
+  const profile = await request('users/' + guest.userId + '/comments');
+  assert.deepEqual(profile.find(c => c.id === root.id).imageUrls, root.imageUrls);
+  const reply = await request('comments', author, {
+    ...params, parentCommentId: root.id, content: 'Ответ', imageUrls: Array(5).fill(sample)
+  });
+  assert.equal(reply.imageUrls.length, 5);
+  await put(commentPath, moderator, { content: 'Чужое', imageUrls: [] }, 403);
+  const saved = await put(commentPath, guest, { content: 'Без замены фото' });
+  assert.deepEqual(saved.imageUrls, root.imageUrls);
+  const updated = await put(commentPath, guest, upload({ ...params, imageUrls: ['upload', root.imageUrls[0]] }, file));
+  await checkImage(root.imageUrls[1], 404);
+  assert.equal(updated.imageUrls[1], root.imageUrls[0]);
+  await remove(commentPath, moderator);
+  const [deleted] = await request('comments/post/' + post.id);
+  assert(deleted.isDeleted);
+  assert.deepEqual(deleted.imageUrls, []);
+  assert.deepEqual(deleted.replies[0].imageUrls, reply.imageUrls);
+  for (const url of updated.imageUrls) await checkImage(url, 404);
+  const leaf = await request('comments', author, { ...params, imageUrls: [sample] });
+  await remove('comments/' + leaf.id, author);
+  await checkImage(leaf.imageUrls[0], 404);
+  const ten = await request('posts', author, { ...fields, imageUrls: Array(10).fill(sample) });
+  assert.equal(ten.imageUrls.length, 10);
+  const cleared = await put('posts/' + ten.id, author, { ...fields, imageUrls: [] });
+  assert.equal(cleared.imageUrl, null);
+  assert.deepEqual(cleared.imageUrls, []);
+  await checkImage(ten.imageUrls[0], 404);
+  await remove('posts/' + ten.id, author);
+  console.log('✓ Фотографии в постах, комментариях и ответах, порядок, лимиты, модерация');
+
+  await stop();
+  await start();
+  assert.deepEqual((await request(path)).imageUrls, edit.imageUrls);
+  assert.deepEqual((await request('comments/' + reply.id)).imageUrls, reply.imageUrls);
+  const remaining = [...edit.imageUrls, ...reply.imageUrls];
+  for (const url of remaining) await checkImage(url, 200);
+  await remove(path, moderator);
+  for (const url of remaining) await checkImage(url, 404);
+  console.log('✓ Сохранность галерей после перезапуска и удаление файлов вместе с обсуждением');
 }
 
 async function test() {
@@ -150,6 +246,7 @@ async function test() {
   await request('posts', author, { ...postBody, linkUrl: 'javascript:void(0)' }, 400);
   await request('posts', author, { ...postBody, imageUrl: 'data:image/png;base64,YSB0ZXh0' }, 400);
   const post = await checkUpdates(() => request('posts', author, postBody));
+  assert.deepEqual(post.imageUrls, [post.imageUrl]);
   const postPath = 'posts/' + post.id;
   const second = await request('posts', author, { title: 'Роман', communityId: other.id });
   assert.equal((await fetch(origin + post.imageUrl)).status, 200);
@@ -236,8 +333,8 @@ async function test() {
   assert.deepEqual(await fullThread(), []);
   console.log('✓ Ветка из 16 ответов, ограничение глубины и очистка удалённых родителей');
 
-  await stop();
-  await start();
+  await checkGallery(group.id, author, guest, owner, avatar);
+  await checkImage(self.avatarUrl, 200);
   assert.equal((await request(route, guest)).isSubscribed, true);
   assert.equal((await request(postPath, guest)).isSaved, true);
   assert.equal((await request('auth/me', author)).id, author.userId);

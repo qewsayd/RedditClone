@@ -2,7 +2,8 @@ import { Fragment, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowBigDown, ArrowBigUp, ArrowLeft, ArrowUpRight, Bookmark, Check, Copy, Ellipsis, MessageCircle,
   Pencil, Share2, Trash2 } from 'lucide-react';
-import { api, errorText, imageUrl, webUrl } from '../api';
+import { api, errorText, webUrl } from '../api';
+import Gallery from './Gallery';
 import { useLoginLink, useSite } from '../site';
 import { PageActions, useMobile } from './Mobile';
 import { Avatar, Dialog, Menu, Picture, Time, commentCount } from './UI';
@@ -52,8 +53,7 @@ export default function PostCard({ post, detail = false, change, deleted, previe
   const groupPath = '/communities/' + post.communityId;
   const comments = path + '#comments';
   const link = webUrl(post.linkUrl);
-  const demo = !post.imageUrl && post.id === 1 && post.community.name === 'demo' && post.author.username === 'demo';
-  const media = demo ? '/welcome.svg' : imageUrl(post.imageUrl);
+  const demo = !post.imageUrl && !post.imageUrls?.length && post.id === 1 && post.community.name === 'demo' && post.author.username === 'demo';
   const Heading = detail ? 'h1' : 'h2';
 
   async function save() {
@@ -95,7 +95,6 @@ export default function PostCard({ post, detail = false, change, deleted, previe
       </Menu>;
   const heading = <Heading>{post.title}</Heading>;
   const body = post.content && <p className="post-content">{post.content}</p>;
-  const picture = media && <Picture className={'post-img' + (demo ? ' demo' : '')} src={media} alt={post.title}/>;
   return <article className={'panel post' + (detail ? ' full' : '')} aria-label={post.title}>
     <header className="post-meta">
       <Link to={groupPath} aria-label={post.community.title}><Avatar group={post.community} size={40}/></Link>
@@ -107,8 +106,9 @@ export default function PostCard({ post, detail = false, change, deleted, previe
       {!mobile && more}
     </header>
     {detail ? <>{heading}{body}</> : <Link to={path} className="post-open">{heading}{body}</Link>}
-    {picture && (detail ? <a href={media} target="_blank" rel="noopener noreferrer" className="media-link">{picture}</a>
-      : <Link className="media-link" to={path}>{picture}</Link>)}
+    {demo ? <Link className="media-link" to={detail ? '/welcome.svg' : path} reloadDocument={detail}>
+      <Picture className="post-img demo" src="/welcome.svg" alt={post.title}/>
+    </Link> : <Gallery item={post} detail={detail}/>}
     {link && <a className="external" href={link.href} target="_blank" rel="noopener noreferrer" title={link.href}>
       <ArrowUpRight size={17}/><span>{link.host + (link.pathname === '/' ? '' : link.pathname)}</span>
     </a>}

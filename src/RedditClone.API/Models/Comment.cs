@@ -4,6 +4,7 @@ public class Comment
 {
     public int Id { get; set; }
     public string Content { get; set; } = string.Empty;
+    public List<string> ImageUrls { get; set; } = [];
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
     public int Score { get; set; }
     public bool IsDeleted { get; set; }

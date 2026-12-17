@@ -28,7 +28,7 @@ public sealed class UsersController(AppDbContext db) : ApiControllerBase
             .OrderByDescending(c => c.CreatedAt).ThenByDescending(c => c.Id)
             .Select(c => new
             {
-                c.Id, c.Content, c.CreatedAt, c.Score, c.PostId, postTitle = c.Post.Title,
+                c.Id, c.Content, c.ImageUrls, c.CreatedAt, c.Score, c.PostId, postTitle = c.Post.Title,
                 communityTitle = c.Post.Community.Title, communityId = c.Post.CommunityId
             }).ToList());
     }

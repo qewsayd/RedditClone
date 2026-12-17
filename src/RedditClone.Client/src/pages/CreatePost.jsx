@@ -1,10 +1,11 @@
 import { useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { api, errorText } from '../api';
+import { errorText } from '../api';
 import { useSite } from '../site';
 import { PageActions } from '../components/Mobile';
 import { BackLink, Blank, Failure, InlineError, Loading } from '../components/UI';
-import ImageField from '../components/ImageField';
+import PhotoPicker from '../components/PhotoPicker';
+import { usePhotos } from '../photos';
 
 export default function PostEditor({ post }) {
   const { groups, notify } = useSite();
@@ -13,25 +14,25 @@ export default function PostEditor({ post }) {
   const initialGroup = post?.communityId || params.get('community') || '';
   const [communityId, setCommunityId] = useState(String(initialGroup));
   const [title, setTitle] = useState(post?.title || '');
-  const [image, setImage] = useState(post?.imageUrl || '');
+  const photos = usePhotos(post, 10);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
-  const [reading, setReading] = useState(false);
   const selected = groups.data?.find(group => String(group.id) === communityId);
   const back = post ? '/posts/' + post.id : initialGroup ? '/communities/' + initialGroup : '/';
 
   async function submit(event) {
     event.preventDefault();
-    if (reading || busy || !title.trim() || !selected) return;
+    if (photos.reading || busy || !title.trim() || !selected) return;
     const form = new FormData(event.currentTarget);
     const body = {
-      title: title.trim(), communityId: selected.id, imageUrl: image || null,
+      title: title.trim(), communityId: selected.id,
       content: form.get('content').trim() || null, linkUrl: form.get('linkUrl').trim() || null
     };
     setBusy(true);
     setError('');
     try {
-      const { data } = post ? await api.put('/posts/' + post.id, body) : await api.post('/posts', body);
+      const data = await photos.save('/posts', post?.id, body);
+      if (!data) return;
       groups.reload();
       navigate('/posts/' + data.id, { replace: true });
       notify(post ? 'Изменения сохранены' : 'Публикация создана');
@@ -47,7 +48,7 @@ export default function PostEditor({ post }) {
     <form id="post-editor" className="panel editor" onSubmit={submit}>
       <h1>{post ? 'Редактировать публикацию' : 'Новая публикация'}</h1>
       <label>Сообщество
-        <select className="input" name="communityId" required value={communityId} disabled={!!post}
+        <select className="input" name="communityId" required value={communityId} disabled={!!post || busy}
           onChange={event => setCommunityId(event.target.value)}>
           <option value="">Выберите сообщество</option>
           {groups.data.map(group => <option value={group.id} key={group.id}>{group.title}</option>)}
@@ -58,21 +59,22 @@ export default function PostEditor({ post }) {
       </details>}
       <label>Заголовок
         <input className="input" name="title" value={title} onChange={event => setTitle(event.target.value)}
-          required maxLength={200} placeholder="О чём ваш пост?"/>
+          required maxLength={200} placeholder="О чём ваш пост?" disabled={busy}/>
       </label>
       <label>Текст
-        <textarea className="input" name="content" maxLength={20000} rows={6}
+        <textarea className="input" name="content" maxLength={20000} rows={6} disabled={busy} onPaste={photos.paste}
           defaultValue={post?.content || ''} placeholder="Расскажите подробнее…"/>
       </label>
-      <ImageField value={image} change={setImage} reading={reading} setReading={setReading}/>
+      <PhotoPicker photos={photos} busy={busy}/>
       <label>Внешняя ссылка
-        <input className="input" name="linkUrl" type="url" maxLength={2048} defaultValue={post?.linkUrl || ''} placeholder="https://…"/>
+        <input className="input" name="linkUrl" type="url" maxLength={2048} defaultValue={post?.linkUrl || ''} placeholder="https://…" disabled={busy}/>
       </label>
       <InlineError error={error}/>
       <PageActions><div className="buttons form-actions">
         <Link className="btn quiet" to={back}>Отмена</Link>
-        <button form="post-editor" type="submit" className="btn primary" disabled={!selected || !title.trim() || busy || reading}>
-          {busy ? 'Сохранение…' : post ? 'Сохранить' : 'Опубликовать'}
+        <button form="post-editor" type="submit" className="btn primary" disabled={!selected || !title.trim() || busy || photos.reading}>
+          {busy ? (photos.progress != null && photos.progress < 100 ? 'Загрузка ' + photos.progress + '%' : 'Сохранение…')
+            : post ? 'Сохранить' : 'Опубликовать'}
         </button>
       </div></PageActions>
     </form>
