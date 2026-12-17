@@ -1,12 +1,18 @@
 import React from 'react';
 import ReactDOM from 'react-dom/client';
-import App from './App';
 import { BrowserRouter } from 'react-router-dom';
+import { SiteProvider } from './site';
+import App from './App';
+import '@fontsource-variable/inter/index.css';
+import './styles.css';
+import './mobile.css';
 
 ReactDOM.createRoot(document.getElementById('root')).render(
   <React.StrictMode>
     <BrowserRouter>
-      <App />
+      <SiteProvider>
+        <App />
+      </SiteProvider>
     </BrowserRouter>
   </React.StrictMode>
 );

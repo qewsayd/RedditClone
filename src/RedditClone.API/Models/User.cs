@@ -4,9 +4,12 @@ public class User
 {
     public int Id { get; set; }
     public string Username { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonIgnore]
     public string Email { get; set; } = string.Empty;
+    [System.Text.Json.Serialization.JsonIgnore]
     public string PasswordHash { get; set; } = string.Empty;
     public string? Bio { get; set; }
+    public string? AvatarUrl { get; set; }
     public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 
     public ICollection<Community> Communities { get; set; } = new List<Community>();

@@ -1,86 +1,62 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.IdentityModel.Tokens;
 using RedditClone.API.Data;
 using RedditClone.API.Models;
-using System.IdentityModel.Tokens.Jwt;
-using System.Security.Claims;
+using System.ComponentModel.DataAnnotations;
 using System.Text;
+using System.Text.RegularExpressions;
 
 namespace RedditClone.API.Controllers;
 
-[ApiController]
-[Route("api/[controller]")]
-public class AuthController : ControllerBase
+public sealed class AuthController(AppDbContext db, AccessTokens tokens) : ApiControllerBase
 {
-    private readonly AppDbContext _db;
-    private readonly IConfiguration _config;
-
-    public AuthController(AppDbContext db, IConfiguration config)
-    {
-        _db = db;
-        _config = config;
-    }
-
     [HttpPost("register")]
     public IActionResult Register(RegisterRequest request)
     {
-        if (_db.Users.Any(u => u.Username == request.Username))
-            return BadRequest("Пользователь с таким именем уже существует.");
+        var name = request.Username.Trim();
+        var email = request.Email.Trim().ToLowerInvariant();
+        if (!Regex.IsMatch(name, @"^[\p{L}\d_.-]{2,32}$"))
+            return BadRequest("Имя должно содержать от 2 до 32 букв, цифр, точек, дефисов или подчёркиваний.");
+        if (email.Length > 254 || !new EmailAddressAttribute().IsValid(email) || email.Any(char.IsWhiteSpace))
+            return BadRequest("Укажите корректный адрес электронной почты.");
+        if (string.IsNullOrWhiteSpace(request.Password) || request.Password.Length < 6)
+            return BadRequest("Пароль должен содержать не менее 6 символов.");
+        if (Encoding.UTF8.GetByteCount(request.Password) > 72)
+            return BadRequest("Пароль слишком длинный. Используйте до 72 байт.");
 
-        if (_db.Users.Any(u => u.Email == request.Email))
-            return BadRequest("Пользователь с таким email уже существует.");
+        var normalized = name.ToLowerInvariant();
+        var hash = BCrypt.Net.BCrypt.HashPassword(request.Password);
+        using var tx = db.Database.BeginTransaction();
+        if (db.Users.Any(u => AppDbContext.Lower(u.Username) == normalized))
+            return BadRequest("Такое имя пользователя уже занято.");
+        if (db.Users.Any(u => AppDbContext.Lower(u.Email) == email))
+            return BadRequest("Этот адрес электронной почты уже зарегистрирован.");
 
-        var user = new User
-        {
-            Username = request.Username,
-            Email = request.Email,
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword(request.Password)
-        };
-
-        _db.Users.Add(user);
-        _db.SaveChanges();
-
+        var user = new User { Username = name, Email = email, PasswordHash = hash };
+        db.Users.Add(user);
+        db.SaveChanges();
+        tx.Commit();
         return Ok(new { message = "Регистрация прошла успешно", userId = user.Id });
     }
 
     [HttpPost("login")]
     public IActionResult Login(LoginRequest request)
     {
-        var user = _db.Users.FirstOrDefault(u => u.Username == request.Username);
-        if (user is null || !BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash))
+        var name = request.Username.Trim();
+        var normalized = name.ToLowerInvariant();
+        var user = db.Users.AsNoTracking().Where(u => AppDbContext.Lower(u.Username) == normalized)
+            .OrderByDescending(u => u.Username == name).FirstOrDefault();
+
+        // У системной записи demo нет пароля. Её старый маркер не является хешем BCrypt.
+        if (user is null || user.PasswordHash == "demo-hash" ||
+            !BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash))
             return Unauthorized("Неверное имя пользователя или пароль.");
 
-        var token = GenerateJwtToken(user);
-
-        return Ok(new AuthResponse
-        {
-            Token = token,
-            Username = user.Username,
-            UserId = user.Id
-        });
+        return Ok(new AuthResponse { Token = tokens.Create(user), Username = user.Username, UserId = user.Id });
     }
 
-    private string GenerateJwtToken(User user)
-    {
-        var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_config["Jwt:Key"] ?? "super-secret-key-32-chars!"));
-        var creds = new SigningCredentials(key, SecurityAlgorithms.HmacSha256);
-
-        var claims = new[]
-        {
-            new Claim(ClaimTypes.NameIdentifier, user.Id.ToString()),
-            new Claim(ClaimTypes.Name, user.Username),
-            new Claim(ClaimTypes.Email, user.Email)
-        };
-
-        var token = new JwtSecurityToken(
-            issuer: _config["Jwt:Issuer"] ?? "RedditClone",
-            audience: _config["Jwt:Audience"] ?? "RedditClone",
-            claims: claims,
-            expires: DateTime.UtcNow.AddHours(24),
-            signingCredentials: creds
-        );
-
-        return new JwtSecurityTokenHandler().WriteToken(token);
-    }
+    [Authorize, HttpGet("me")]
+    public IActionResult Me() => Ok(db.Users.Where(u => u.Id == Viewer)
+        .Select(u => new UserSummary(u.Id, u.Username, u.AvatarUrl)).Single());
 }

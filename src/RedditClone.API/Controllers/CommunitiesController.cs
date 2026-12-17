@@ -3,129 +3,125 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using RedditClone.API.Data;
 using RedditClone.API.Models;
-using System.Security.Claims;
+using System.Text.RegularExpressions;
 
 namespace RedditClone.API.Controllers;
 
-[ApiController]
-[Route("api/[controller]")]
-public class CommunitiesController : ControllerBase
+public sealed class CommunitiesController(AppDbContext db) : ApiControllerBase
 {
-    private readonly AppDbContext _db;
-
-    public CommunitiesController(AppDbContext db)
-    {
-        _db = db;
-    }
-
-    private int? GetCurrentUserId()
-    {
-        var value = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        return value is null ? null : int.Parse(value);
-    }
-
     [HttpGet]
-    public IActionResult GetAll()
-    {
-        var communities = _db.Communities
-            .Include(c => c.Owner)
-            .OrderByDescending(c => c.CreatedAt)
-            .ToList();
-        return Ok(communities);
-    }
+    public IActionResult GetAll() => Ok(db.Communities.OrderByDescending(c => c.CreatedAt)
+        .ThenByDescending(c => c.Id).ForReader(Viewer).ToList());
 
     [HttpGet("{id:int}")]
     public IActionResult GetById(int id)
     {
-        var community = _db.Communities
-            .Include(c => c.Owner)
-            .Include(c => c.Subscribers)
-            .FirstOrDefault(c => c.Id == id);
-
-        if (community is null)
-            return NotFound();
-
-        return Ok(community);
+        var group = db.Communities.Where(c => c.Id == id).ForReader(Viewer).SingleOrDefault();
+        return group is null ? NotFound("Сообщество не найдено.") : Ok(group);
     }
 
-    [HttpGet("{id:int}/posts")]
-    public IActionResult GetPosts(int id)
+    [Authorize, HttpPost]
+    public IActionResult Create(CommunityRequest request)
     {
-        var posts = _db.Posts
-            .Include(p => p.Author)
-            .Include(p => p.Community)
-            .Where(p => p.CommunityId == id)
-            .OrderByDescending(p => p.CreatedAt)
-            .ToList();
-        return Ok(posts);
+        var name = Optional(request.Name)?.ToLowerInvariant();
+        if (name is null || !Regex.IsMatch(name, @"^[a-z0-9_]{2,32}$"))
+            return BadRequest("В коротком имени используйте от 2 до 32 латинских букв, цифр или подчёркиваний.");
+        using var tx = db.Database.BeginTransaction();
+        if (db.Communities.Any(c => AppDbContext.Lower(c.Name) == name))
+            return BadRequest("Сообщество с таким коротким именем уже существует.");
+
+        var community = new Community { Name = name, OwnerId = Viewer };
+        if (Apply(community, request) is { } error) return BadRequest(error);
+        db.Communities.Add(community);
+        db.SaveChanges();
+        tx.Commit();
+        return GetById(community.Id);
     }
 
-    [HttpPost]
-    [Authorize]
-    public IActionResult Create([FromBody] CreateCommunityRequest request)
+    [Authorize, HttpPut("{id:int}")]
+    public IActionResult Update(int id, CommunityRequest request)
     {
-        var userId = GetCurrentUserId();
-        if (userId is null)
-            return Unauthorized();
-
-        if (_db.Communities.Any(c => c.Name == request.Name))
-            return BadRequest("Сообщество с таким именем уже существует.");
-
-        var community = new Community
-        {
-            Name = request.Name,
-            Title = request.Title,
-            Description = request.Description,
-            Rules = request.Rules,
-            OwnerId = userId.Value
-        };
-
-        _db.Communities.Add(community);
-        _db.SaveChanges();
-
-        return Ok(community);
+        var community = db.Communities.Find(id);
+        if (community is null) return NotFound("Сообщество не найдено.");
+        if (community.OwnerId != Viewer) return Forbid();
+        if (request.Name is not null && request.Name.Trim() != community.Name)
+            return BadRequest("Короткое имя сообщества нельзя изменить.");
+        if (Apply(community, request) is { } error) return BadRequest(error);
+        db.SaveChanges();
+        return GetById(id);
     }
 
-    [HttpPost("{id:int}/subscribe")]
-    [Authorize]
+    private static string? Apply(Community community, CommunityRequest request)
+    {
+        var title = Optional(request.Title);
+        if (title is null || title.Length > 80) return "Введите название до 80 символов.";
+        if (request.Description?.Length > 1000) return "Сократите описание до 1000 символов.";
+        if (request.Rules?.Length > 3000) return "Сократите правила до 3000 символов.";
+        community.Title = title;
+        community.Description = Optional(request.Description);
+        community.Rules = Optional(request.Rules);
+        return null;
+    }
+
+    [Authorize, HttpPost("{id:int}/subscribe")]
     public IActionResult Subscribe(int id)
     {
-        var userId = GetCurrentUserId();
-        if (userId is null)
-            return Unauthorized();
-
-        var community = _db.Communities
-            .Include(c => c.Subscribers)
-            .FirstOrDefault(c => c.Id == id);
-
-        if (community is null)
-            return NotFound();
-
-        var user = _db.Users.FirstOrDefault(u => u.Id == userId.Value);
-        if (user is null)
-            return NotFound();
-
-        var isSubscribed = community.Subscribers.Any(u => u.Id == userId.Value);
-
-        if (isSubscribed)
-        {
-            community.Subscribers.Remove(user);
-        }
+        using var tx = db.Database.BeginTransaction();
+        if (!db.Communities.Any(c => c.Id == id)) return NotFound("Сообщество не найдено.");
+        var subscription = db.Subscriptions.Find(id, Viewer);
+        if (subscription is null)
+            db.Subscriptions.Add(new Subscription { CommunityId = id, UserId = Viewer });
         else
-        {
-            community.Subscribers.Add(user);
-        }
+            db.Subscriptions.Remove(subscription);
+        db.SaveChanges();
+        var subscriberCount = db.Subscriptions.Count(s => s.CommunityId == id);
+        tx.Commit();
+        return Ok(new { subscribed = subscription is null, subscriberCount });
+    }
 
-        _db.SaveChanges();
+    [HttpGet("{id:int}/moderators")]
+    public IActionResult Moderators(int id)
+    {
+        if (!db.Communities.Any(c => c.Id == id)) return NotFound("Сообщество не найдено.");
+        return Ok(db.CommunityModerators.Where(m => m.CommunityId == id)
+            .OrderBy(m => m.User.Username)
+            .Select(m => new UserSummary(m.UserId, m.User.Username, m.User.AvatarUrl)).ToList());
+    }
 
-        return Ok(new { subscribed = !isSubscribed });
+    [Authorize, HttpPost("{id:int}/moderators")]
+    public IActionResult AddModerator(int id, ModeratorRequest request)
+    {
+        using var tx = db.Database.BeginTransaction();
+        var community = db.Communities.Find(id);
+        if (community is null) return NotFound("Сообщество не найдено.");
+        if (community.OwnerId != Viewer) return Forbid();
+        var name = request.Username.Trim().TrimStart('@').ToLowerInvariant();
+        var user = db.Users.FirstOrDefault(u => AppDbContext.Lower(u.Username) == name);
+        if (user is null) return NotFound("Участник с таким именем не найден.");
+        if (user.Id == community.OwnerId) return BadRequest("У владельца уже есть права модератора.");
+        if (db.CommunityModerators.Find(id, user.Id) is not null)
+            return BadRequest("Этот участник уже назначен модератором.");
+        db.CommunityModerators.Add(new CommunityModerator { CommunityId = id, UserId = user.Id });
+        db.SaveChanges();
+        tx.Commit();
+        return Moderators(id);
+    }
+
+    [Authorize, HttpDelete("{id:int}/moderators/{userId:int}")]
+    public IActionResult RemoveModerator(int id, int userId)
+    {
+        using var tx = db.Database.BeginTransaction();
+        var community = db.Communities.Find(id);
+        if (community is null) return NotFound("Сообщество не найдено.");
+        if (community.OwnerId != Viewer) return Forbid();
+        var moderator = db.CommunityModerators.Find(id, userId);
+        if (moderator is null) return NotFound("Модератор не найден.");
+        db.CommunityModerators.Remove(moderator);
+        db.SaveChanges();
+        tx.Commit();
+        return Moderators(id);
     }
 }
 
-public class CreateCommunityRequest
-{
-    public string Name { get; set; } = string.Empty;
-    public string Title { get; set; } = string.Empty;
-    public string? Description { get; set; }
-    public string? Rules { get; set; }
-}
+public record CommunityRequest(string? Name, string? Title, string? Description, string? Rules);
+public record ModeratorRequest(string Username);

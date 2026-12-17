@@ -13,5 +13,6 @@ public class Community
     public User Owner { get; set; } = null!;
 
     public ICollection<Post> Posts { get; set; } = new List<Post>();
-    public ICollection<User> Subscribers { get; set; } = new List<User>();
+    public ICollection<Subscription> Subscriptions { get; set; } = new List<Subscription>();
+    public ICollection<CommunityModerator> Moderators { get; set; } = new List<CommunityModerator>();
 }

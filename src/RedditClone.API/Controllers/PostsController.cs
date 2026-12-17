@@ -3,166 +3,135 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using RedditClone.API.Data;
 using RedditClone.API.Models;
-using System.Security.Claims;
 
 namespace RedditClone.API.Controllers;
 
-[ApiController]
-[Route("api/[controller]")]
-public class PostsController : ControllerBase
+public sealed class PostsController(AppDbContext db) : ApiControllerBase
 {
-    private readonly AppDbContext _db;
-
-    public PostsController(AppDbContext db)
-    {
-        _db = db;
-    }
-
-    private int? GetCurrentUserId()
-    {
-        var value = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        return value is null ? null : int.Parse(value);
-    }
-
     [HttpGet]
-    public IActionResult GetAll([FromQuery] string sort = "new", [FromQuery] string? feed = null)
+    public IActionResult GetAll([FromQuery] string sort = "new", [FromQuery] string feed = "all",
+        [FromQuery] int? communityId = null, [FromQuery] int? authorId = null, [FromQuery] string? q = null,
+        [FromQuery] int offset = 0, [FromQuery] int? limit = null)
     {
-        var userId = GetCurrentUserId();
-
-        var query = _db.Posts
-            .Include(p => p.Author)
-            .Include(p => p.Community)
-            .AsQueryable();
-
-        // Фильтр по ленте подписок
-        if (feed == "subscribed" && userId is not null)
+        if (sort is not ("new" or "popular") || feed is not ("all" or "subscribed" or "saved"))
+            return BadRequest("Неизвестный режим ленты.");
+        if (offset < 0 || limit is < 1 or > 100) return BadRequest("Некорректный диапазон записей.");
+        if (feed != "all" && Viewer == 0) return Unauthorized();
+        var query = db.Posts.AsQueryable();
+        if (feed == "subscribed")
+            query = query.Where(p => p.Community.Subscriptions.Any(s => s.UserId == Viewer));
+        if (feed == "saved")
+            query = query.Where(p => p.Saves.Any(s => s.UserId == Viewer));
+        if (communityId.HasValue)
+            query = query.Where(p => p.CommunityId == communityId.Value);
+        if (authorId.HasValue)
+            query = query.Where(p => p.AuthorId == authorId.Value);
+        if (Optional(q)?.ToLowerInvariant() is { } term)
         {
-            var subscribedCommunityIds = _db.Communities
-                .Where(c => c.Subscribers.Any(u => u.Id == userId.Value))
-                .Select(c => c.Id)
-                .ToList();
-            query = query.Where(p => subscribedCommunityIds.Contains(p.CommunityId));
+            if (term.Length > 120) return BadRequest("Сократите запрос до 120 символов.");
+            query = query.Where(p =>
+                AppDbContext.Lower(p.Title).Contains(term) ||
+                AppDbContext.Lower(p.Content ?? "").Contains(term) ||
+                AppDbContext.Lower(p.Community.Title).Contains(term) ||
+                AppDbContext.Lower(p.Community.Name).Contains(term) ||
+                AppDbContext.Lower(p.Author.Username).Contains(term));
         }
-
-        // Сортировка
-        query = sort switch
-        {
-            "popular" => query.OrderByDescending(p => p.Score).ThenByDescending(p => p.CreatedAt),
-            _ => query.OrderByDescending(p => p.CreatedAt) // "new" по умолчанию
-        };
-
-        var posts = query.ToList();
-        return Ok(posts);
+        query = sort == "popular"
+            ? query.OrderByDescending(p => p.Score).ThenByDescending(p => p.CreatedAt).ThenByDescending(p => p.Id)
+            : query.OrderByDescending(p => p.CreatedAt).ThenByDescending(p => p.Id);
+        if (offset > 0) query = query.Skip(offset);
+        if (limit.HasValue) query = query.Take(limit.Value);
+        return Ok(query.ForReader(Viewer).ToList());
     }
 
     [HttpGet("{id:int}")]
     public IActionResult GetById(int id)
     {
-        var post = _db.Posts
-            .Include(p => p.Author)
-            .Include(p => p.Community)
-            .FirstOrDefault(p => p.Id == id);
-
-        if (post is null)
-            return NotFound();
-
-        return Ok(post);
+        var post = db.Posts.Where(p => p.Id == id).ForReader(Viewer).SingleOrDefault();
+        return post is null ? NotFound("Публикация не найдена.") : Ok(post);
     }
 
     [HttpGet("community/{communityId:int}")]
-    public IActionResult GetByCommunity(int communityId)
+    [HttpGet("/api/communities/{communityId:int}/posts")]
+    public IActionResult GetByCommunity(int communityId, [FromQuery] string sort = "new")
+        => GetAll(sort, communityId: communityId);
+
+    [Authorize, HttpPost, RequestSizeLimit(8_000_000)]
+    public IActionResult Create(PostRequest request)
     {
-        var posts = _db.Posts
-            .Include(p => p.Author)
-            .Include(p => p.Community)
-            .Where(p => p.CommunityId == communityId)
-            .OrderByDescending(p => p.CreatedAt)
-            .ToList();
-        return Ok(posts);
+        if (!db.Communities.Any(c => c.Id == request.CommunityId))
+            return BadRequest("Выберите существующее сообщество.");
+        var post = new Post { AuthorId = Viewer, CommunityId = request.CommunityId };
+        if (Apply(post, request) is { } error) return BadRequest(error);
+        db.Posts.Add(post);
+        db.SaveChanges();
+        return GetById(post.Id);
     }
 
-    [HttpPost]
-    [Authorize]
-    public IActionResult Create([FromBody] CreatePostRequest request)
+    [Authorize, HttpPut("{id:int}"), RequestSizeLimit(8_000_000)]
+    public IActionResult Update(int id, PostRequest request)
     {
-        var userId = GetCurrentUserId();
-        if (userId is null)
-            return Unauthorized();
-
-        var community = _db.Communities.FirstOrDefault(c => c.Id == request.CommunityId);
-        if (community is null)
-            return BadRequest("Сообщество не найдено.");
-
-        var post = new Post
-        {
-            Title = request.Title,
-            Content = request.Content,
-            ImageUrl = request.ImageUrl,
-            LinkUrl = request.LinkUrl,
-            AuthorId = userId.Value,
-            CommunityId = request.CommunityId,
-            Score = 0
-        };
-
-        _db.Posts.Add(post);
-        _db.SaveChanges();
-
-        return Ok(post);
+        using var tx = db.Database.BeginTransaction();
+        var post = db.Posts.Find(id);
+        if (post is null) return NotFound("Публикация не найдена.");
+        if (post.AuthorId != Viewer) return Forbid();
+        if (request.CommunityId != 0 && request.CommunityId != post.CommunityId)
+            return BadRequest("Нельзя перенести пост в другое сообщество.");
+        if (Apply(post, request) is { } error) return BadRequest(error);
+        db.SaveChanges();
+        tx.Commit();
+        return GetById(id);
     }
 
-    [HttpPut("{id:int}")]
-    [Authorize]
-    public IActionResult Update(int id, [FromBody] CreatePostRequest request)
+    private string? Apply(Post post, PostRequest request)
     {
-        var userId = GetCurrentUserId();
-        if (userId is null)
-            return Unauthorized();
-
-        var post = _db.Posts.FirstOrDefault(p => p.Id == id);
-        if (post is null)
-            return NotFound();
-
-        if (post.AuthorId != userId.Value)
-            return Forbid("Вы можете редактировать только свои публикации.");
-
-        post.Title = request.Title;
-        post.Content = request.Content;
-        post.ImageUrl = request.ImageUrl;
-        post.LinkUrl = request.LinkUrl;
-
-        _db.SaveChanges();
-
-        return Ok(post);
+        var title = Optional(request.Title);
+        if (title is null || title.Length > 200) return "Введите заголовок до 200 символов.";
+        if (request.Content?.Length > 20000) return "Сократите текст до 20 000 символов.";
+        var link = Optional(request.LinkUrl);
+        if (link is not null && !Media.IsWebAddress(link))
+            return "Укажите ссылку, начинающуюся с https:// или http://.";
+        if (!Media.TrySetImage(db, post.ImageUrl, request.ImageUrl, out var image, out var error))
+            return error;
+        post.Title = title;
+        post.Content = Optional(request.Content);
+        post.ImageUrl = image;
+        post.LinkUrl = link;
+        return null;
     }
 
-    [HttpDelete("{id:int}")]
-    [Authorize]
+    [Authorize, HttpDelete("{id:int}")]
     public IActionResult Delete(int id)
     {
-        var userId = GetCurrentUserId();
-        if (userId is null)
-            return Unauthorized();
+        using var tx = db.Database.BeginTransaction();
+        var post = db.Posts.Find(id);
+        if (post is null) return NotFound("Публикация не найдена.");
+        if (post.AuthorId != Viewer && !db.CanModerate(post.CommunityId, Viewer)) return Forbid();
 
-        var post = _db.Posts.FirstOrDefault(p => p.Id == id);
-        if (post is null)
-            return NotFound();
+        // У старых баз связь ответа с родителем имеет ON DELETE RESTRICT.
+        db.Comments.Where(c => c.PostId == id && c.ParentCommentId != null)
+            .ExecuteUpdate(u => u.SetProperty(c => c.ParentCommentId, (int?)null));
+        Media.RemoveLocal(db, post.ImageUrl);
+        db.Posts.Remove(post);
+        db.SaveChanges();
+        tx.Commit();
+        return Ok(new { message = "Публикация удалена." });
+    }
 
-        var isCommunityModerator = _db.Communities.Any(c => c.Id == post.CommunityId && c.OwnerId == userId.Value);
-        if (post.AuthorId != userId.Value && !isCommunityModerator)
-            return Forbid("Вы можете удалять только свои публикации.");
-
-        _db.Posts.Remove(post);
-        _db.SaveChanges();
-
-        return Ok(new { message = "Публикация удалена" });
+    [Authorize, HttpPost("{id:int}/save")]
+    public IActionResult Save(int id)
+    {
+        using var tx = db.Database.BeginTransaction();
+        if (!db.Posts.Any(p => p.Id == id)) return NotFound("Публикация не найдена.");
+        var entry = db.SavedPosts.Find(id, Viewer);
+        if (entry is null)
+            db.SavedPosts.Add(new SavedPost { UserId = Viewer, PostId = id });
+        else
+            db.SavedPosts.Remove(entry);
+        db.SaveChanges();
+        tx.Commit();
+        return Ok(new { isSaved = entry is null });
     }
 }
 
-public class CreatePostRequest
-{
-    public string Title { get; set; } = string.Empty;
-    public string? Content { get; set; }
-    public string? ImageUrl { get; set; }
-    public string? LinkUrl { get; set; }
-    public int CommunityId { get; set; }
-}
+public record PostRequest(string? Title, string? Content, string? ImageUrl, string? LinkUrl, int CommunityId = 0);

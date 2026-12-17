@@ -3,140 +3,121 @@ using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using RedditClone.API.Data;
 using RedditClone.API.Models;
-using System.Security.Claims;
 
 namespace RedditClone.API.Controllers;
 
-[ApiController]
-[Route("api/[controller]")]
-public class CommentsController : ControllerBase
+public sealed class CommentsController(AppDbContext db) : ApiControllerBase
 {
-    private readonly AppDbContext _db;
-
-    public CommentsController(AppDbContext db)
-    {
-        _db = db;
-    }
-
-    private int? GetCurrentUserId()
-    {
-        var value = User.FindFirst(ClaimTypes.NameIdentifier)?.Value;
-        return value is null ? null : int.Parse(value);
-    }
+    private const int MaxDepth = 16;
 
     [HttpGet("post/{postId:int}")]
     public IActionResult GetByPost(int postId)
     {
-        var comments = _db.Comments
-            .Include(c => c.Author)
-            .Include(c => c.Replies)
-                .ThenInclude(r => r.Author)
-            .Where(c => c.PostId == postId && c.ParentCommentId == null)
-            .OrderBy(c => c.CreatedAt)
-            .ToList();
-
-        return Ok(comments);
+        if (!db.Posts.Any(p => p.Id == postId)) return NotFound("Публикация не найдена.");
+        return Ok(ReadThread(postId).Where(c => c.ParentCommentId is null));
     }
 
     [HttpGet("{id:int}")]
     public IActionResult GetById(int id)
     {
-        var comment = _db.Comments
-            .Include(c => c.Author)
-            .Include(c => c.Replies)
-                .ThenInclude(r => r.Author)
-            .FirstOrDefault(c => c.Id == id);
-
-        if (comment is null)
-            return NotFound();
-
-        return Ok(comment);
+        var postId = db.Comments.Where(c => c.Id == id).Select(c => c.PostId).FirstOrDefault();
+        if (postId == 0) return NotFound("Комментарий не найден.");
+        return Ok(ReadThread(postId).Single(c => c.Id == id));
     }
 
-    [HttpPost]
-    [Authorize]
-    public IActionResult Create([FromBody] CreateCommentRequest request)
+    private List<CommentView> ReadThread(int postId)
     {
-        var userId = GetCurrentUserId();
-        if (userId is null)
-            return Unauthorized();
+        var comments = db.Comments.Where(c => c.PostId == postId)
+            .OrderBy(c => c.CreatedAt).ThenBy(c => c.Id).ForReader(Viewer).ToList();
+        var byId = comments.ToDictionary(c => c.Id);
+        foreach (var comment in comments)
+            if (comment.ParentCommentId is int parentId && byId.TryGetValue(parentId, out var parent))
+                parent.Replies.Add(comment);
+        return comments;
+    }
 
-        var post = _db.Posts.FirstOrDefault(p => p.Id == request.PostId);
-        if (post is null)
-            return BadRequest("Публикация не найдена.");
-
-        if (request.ParentCommentId.HasValue && !_db.Comments.Any(c => c.Id == request.ParentCommentId.Value && c.PostId == request.PostId))
-            return BadRequest("Ответ можно добавить только к комментарию этой публикации.");
-
+    [Authorize, HttpPost]
+    public IActionResult Create(CommentRequest request)
+    {
+        var content = Optional(request.Content);
+        if (content is null || content.Length > 5000) return BadRequest("Введите комментарий до 5000 символов.");
+        using var tx = db.Database.BeginTransaction();
+        if (!db.Posts.Any(p => p.Id == request.PostId)) return BadRequest("Публикация не найдена.");
+        var parentId = request.ParentCommentId;
+        if (parentId is not null)
+        {
+            var parents = db.Comments.Where(c => c.PostId == request.PostId)
+                .Select(c => new { c.Id, c.ParentCommentId, c.IsDeleted }).ToDictionary(c => c.Id);
+            var depth = 0;
+            while (parentId is int key)
+            {
+                if (!parents.TryGetValue(key, out var parent) || (depth == 0 && parent.IsDeleted))
+                    return BadRequest("Ответ можно добавить только к существующему комментарию этой публикации.");
+                if (++depth > MaxDepth) return BadRequest("Достигнута максимальная глубина обсуждения.");
+                parentId = parent.ParentCommentId;
+            }
+        }
         var comment = new Comment
         {
-            Content = request.Content,
-            AuthorId = userId.Value,
-            PostId = request.PostId,
-            ParentCommentId = request.ParentCommentId,
-            Score = 0
+            PostId = request.PostId, AuthorId = Viewer, Content = content,
+            ParentCommentId = request.ParentCommentId
         };
-
-        _db.Comments.Add(comment);
-        _db.SaveChanges();
-
-        var result = _db.Comments
-            .Include(c => c.Author)
-            .FirstOrDefault(c => c.Id == comment.Id);
-
-        return Ok(result);
+        db.Comments.Add(comment);
+        db.SaveChanges();
+        tx.Commit();
+        return Ok(db.Comments.Where(c => c.Id == comment.Id).ForReader(Viewer).Single());
     }
 
-    [HttpPut("{id:int}")]
-    [Authorize]
-    public IActionResult Update(int id, [FromBody] CreateCommentRequest request)
+    [Authorize, HttpPut("{id:int}")]
+    public IActionResult Update(int id, CommentRequest request)
     {
-        var userId = GetCurrentUserId();
-        if (userId is null)
-            return Unauthorized();
-
-        var comment = _db.Comments.FirstOrDefault(c => c.Id == id);
-        if (comment is null)
-            return NotFound();
-
-        if (comment.AuthorId != userId.Value)
-            return Forbid("Вы можете редактировать только свои комментарии.");
-
-        comment.Content = request.Content;
-        _db.SaveChanges();
-
-        return Ok(comment);
+        var content = Optional(request.Content);
+        if (content is null || content.Length > 5000) return BadRequest("Введите комментарий до 5000 символов.");
+        using var tx = db.Database.BeginTransaction();
+        var comment = db.Comments.Find(id);
+        if (comment is null || comment.IsDeleted) return NotFound("Комментарий не найден.");
+        if (comment.AuthorId != Viewer) return Forbid();
+        comment.Content = content;
+        db.SaveChanges();
+        tx.Commit();
+        return GetById(id);
     }
 
-    [HttpDelete("{id:int}")]
-    [Authorize]
+    [Authorize, HttpDelete("{id:int}")]
     public IActionResult Delete(int id)
     {
-        var userId = GetCurrentUserId();
-        if (userId is null)
-            return Unauthorized();
+        using var tx = db.Database.BeginTransaction();
+        var comment = db.Comments.Find(id);
+        if (comment is null || comment.IsDeleted) return NotFound("Комментарий не найден.");
+        if (comment.AuthorId != Viewer)
+        {
+            var groupId = db.Posts.Where(p => p.Id == comment.PostId).Select(p => p.CommunityId).Single();
+            if (!db.CanModerate(groupId, Viewer)) return Forbid();
+        }
 
-        var comment = _db.Comments.FirstOrDefault(c => c.Id == id);
-        if (comment is null)
-            return NotFound();
-
-        var isCommunityModerator = _db.Posts
-            .Where(p => p.Id == comment.PostId)
-            .Join(_db.Communities, p => p.CommunityId, c => c.Id, (p, c) => c.OwnerId)
-            .Any(ownerId => ownerId == userId.Value);
-        if (comment.AuthorId != userId.Value && !isCommunityModerator)
-            return Forbid("Вы можете удалять только свои комментарии.");
-
-        _db.Comments.Remove(comment);
-        _db.SaveChanges();
-
-        return Ok(new { message = "Комментарий удален" });
+        // Ответы других участников остаются на своём месте даже после удаления текста.
+        if (db.Comments.Any(c => c.ParentCommentId == id))
+        {
+            comment.IsDeleted = true;
+            comment.Content = "";
+            comment.Score = 0;
+            db.Votes.Where(v => v.CommentId == id).ExecuteDelete();
+            db.SaveChanges();
+        }
+        else
+        {
+            while (comment is not null)
+            {
+                var parentId = comment.ParentCommentId;
+                db.Comments.Remove(comment);
+                db.SaveChanges();
+                if (parentId is null || db.Comments.Any(c => c.ParentCommentId == parentId)) break;
+                comment = db.Comments.SingleOrDefault(c => c.Id == parentId && c.IsDeleted);
+            }
+        }
+        tx.Commit();
+        return Ok(new { message = "Комментарий удалён." });
     }
 }
 
-public class CreateCommentRequest
-{
-    public string Content { get; set; } = string.Empty;
-    public int PostId { get; set; }
-    public int? ParentCommentId { get; set; }
-}
+public record CommentRequest(string? Content, int PostId = 0, int? ParentCommentId = null);

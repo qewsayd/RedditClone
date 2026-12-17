@@ -18,4 +18,5 @@ public class Post
 
     public ICollection<Comment> Comments { get; set; } = new List<Comment>();
     public ICollection<Vote> Votes { get; set; } = new List<Vote>();
+    public ICollection<SavedPost> Saves { get; set; } = new List<SavedPost>();
 }

@@ -1,118 +1,94 @@
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using RedditClone.API.Data;
-using RedditClone.API.Models;
+using System.Security.Claims;
 
 var builder = WebApplication.CreateBuilder(args);
+var tokens = new AccessTokens(builder.Configuration, builder.Environment.ContentRootPath);
+var connectionString = DatabaseSetup.ConnectionString(builder.Configuration, builder.Environment.ContentRootPath);
+builder.Services.AddSingleton(tokens);
+builder.Services.AddScoped(_ =>
+{
+    var connection = new SqliteConnection(connectionString);
+    connection.CreateFunction<string, string>("lower_invariant", AppDbContext.Lower, isDeterministic: true);
+    return connection;
+});
+builder.Services.AddDbContext<AppDbContext>((services, options) =>
+    options.UseSqlite(services.GetRequiredService<SqliteConnection>()));
 
-builder.Services.AddDbContext<AppDbContext>(options =>
-    options.UseSqlite(builder.Configuration.GetConnectionString("Default")));
-
-builder.Services.AddControllers()
-    .AddJsonOptions(options =>
-    {
-        options.JsonSerializerOptions.ReferenceHandler = System.Text.Json.Serialization.ReferenceHandler.IgnoreCycles;
-    });
+// Каждый уровень ответов включает и массив Replies, и объект комментария.
+// Стандартной глубины MVC (32) недостаточно для цепочки из 16 ответов.
+builder.Services.AddControllers().AddJsonOptions(options => options.JsonSerializerOptions.MaxDepth = 64)
+    .ConfigureApiBehaviorOptions(options =>
+{
+    options.InvalidModelStateResponseFactory = _ =>
+        new BadRequestObjectResult(new { message = "Проверьте заполнение полей и формат данных." });
+});
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
-
-builder.Services.AddAuthentication("Bearer")
-    .AddJwtBearer("Bearer", options =>
-    {
-        options.TokenValidationParameters = new Microsoft.IdentityModel.Tokens.TokenValidationParameters
-        {
-            ValidateIssuer = true,
-            ValidateAudience = true,
-            ValidateLifetime = true,
-            ValidateIssuerSigningKey = true,
-            ValidIssuer = builder.Configuration["Jwt:Issuer"] ?? "RedditClone",
-            ValidAudience = builder.Configuration["Jwt:Audience"] ?? "RedditClone",
-            IssuerSigningKey = new Microsoft.IdentityModel.Tokens.SymmetricSecurityKey(
-                System.Text.Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"] ?? "super-secret-key-32-chars!"))
-        };
-    });
-
-builder.Services.AddAuthorization();
-
-builder.Services.AddCors(options =>
+builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme).AddJwtBearer(options =>
 {
-    options.AddPolicy("AllowAll", policy =>
+    options.TokenValidationParameters = tokens.Validation;
+    options.Events = new JwtBearerEvents
     {
-        policy.AllowAnyOrigin()
-              .AllowAnyMethod()
-              .AllowAnyHeader();
-    });
+        OnTokenValidated = async context =>
+        {
+            var id = context.Principal?.FindFirstValue(ClaimTypes.NameIdentifier);
+            var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+            if (!int.TryParse(id, out var userId) || !await db.Users.AnyAsync(u => u.Id == userId))
+                context.Fail("Учетная запись не найдена.");
+        }
+    };
 });
+builder.Services.AddAuthorization();
+builder.Services.AddCors(options => options.AddDefaultPolicy(policy => policy
+    .WithOrigins("http://localhost:5173", "http://127.0.0.1:5173", "http://localhost:4173")
+    .AllowAnyMethod().AllowAnyHeader()));
 
 var app = builder.Build();
+using (var scope = app.Services.CreateScope())
+    DatabaseSetup.Initialize(scope.ServiceProvider.GetRequiredService<AppDbContext>());
 
 if (app.Environment.IsDevelopment())
 {
-    app.UseDeveloperExceptionPage();
     app.UseSwagger();
     app.UseSwaggerUI();
+    app.UseCors();
 }
-
-app.UseCors("AllowAll");
+app.UseExceptionHandler(error => error.Run(async context =>
+{
+    context.Response.StatusCode = StatusCodes.Status500InternalServerError;
+    await context.Response.WriteAsJsonAsync(new { message = "Не удалось выполнить операцию. Попробуйте ещё раз." });
+}));
+if (Directory.Exists(app.Environment.WebRootPath))
+{
+    app.UseDefaultFiles();
+    app.UseStaticFiles();
+}
 app.UseAuthentication();
 app.UseAuthorization();
-app.MapControllers();
-
-// --- Начальное заполнение базы данных (seed) ---
-using (var scope = app.Services.CreateScope())
+var updates = new LiveUpdates();
+app.Use(async (context, next) =>
 {
-    try
-    {
-        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
-        db.Database.EnsureCreated();
-
-        if (!db.Users.Any())
-        {
-            var demoUser = new User
-            {
-                Username = "demo",
-                Email = "demo@example.com",
-                PasswordHash = "demo-hash"
-            };
-            db.Users.Add(demoUser);
-            db.SaveChanges();
-
-            var demoCommunity = new Community
-            {
-                Name = "demo",
-                Title = "Демо-сообщество",
-                Description = "Первое сообщество для тестирования клона Reddit.",
-                Rules = "1. Не спамьте.\n2. Будьте вежливы.\n3. Не публикуйте запрещённый контент.",
-                OwnerId = demoUser.Id
-            };
-            db.Communities.Add(demoCommunity);
-            db.SaveChanges();
-
-            var demoPost = new Post
-            {
-                Title = "Привет! Это мой первый пост на клоне Reddit",
-                Content = "Добро пожаловать на социальную платформу. Здесь можно создавать сообщества, публиковать материалы, голосовать и комментировать.",
-                AuthorId = demoUser.Id,
-                CommunityId = demoCommunity.Id,
-                Score = 1
-            };
-            db.Posts.Add(demoPost);
-            db.SaveChanges();
-
-            var demoVote = new Vote
-            {
-                UserId = demoUser.Id,
-                Value = 1,
-                PostId = demoPost.Id
-            };
-            db.Votes.Add(demoVote);
-            db.SaveChanges();
-        }
-    }
-    catch (Exception ex)
-    {
-        var logger = app.Services.GetRequiredService<ILogger<Program>>();
-        logger.LogWarning(ex, "Не удалось выполнить начальное заполнение базы данных.");
-    }
+    await next();
+    var request = context.Request;
+    if (context.Response.StatusCode is >= 200 and < 300 &&
+        request.Method is "POST" or "PUT" or "DELETE" &&
+        request.Path.StartsWithSegments("/api") && !request.Path.StartsWithSegments("/api/auth") &&
+        request.Path.Value?.EndsWith("/save", StringComparison.OrdinalIgnoreCase) != true)
+        updates.Publish();
+});
+app.MapGet("/api/health", async (AppDbContext db, CancellationToken cancellation) =>
+    await db.Database.CanConnectAsync(cancellation)
+        ? Results.Ok(new { status = "ok" })
+        : Results.StatusCode(StatusCodes.Status503ServiceUnavailable)).ExcludeFromDescription();
+app.MapGet("/api/updates", updates.Listen).ExcludeFromDescription();
+app.MapControllers();
+if (Directory.Exists(app.Environment.WebRootPath))
+{
+    app.MapFallback("/api/{**path}", () => Results.NotFound());
+    app.MapFallbackToFile("index.html");
 }
-
 app.Run();

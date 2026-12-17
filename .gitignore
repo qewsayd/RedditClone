@@ -1,0 +1,34 @@
+# Локальные настройки, пользовательские данные и результаты сборки
+.vs/
+.idea/
+*.user
+*.suo
+**/bin/
+**/obj/
+**/dist/
+**/.local-web/
+**/node_modules/
+**/App_Data/
+**/*.db
+**/*.db-*
+**/*.sqlite
+**/*.sqlite-*
+**/appsettings.Local.json
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+.railway/
+**/publish/
+*.log
+coverage/
+test-results/
+playwright-report/
+
+# Материалы практики с личными данными остаются на компьютере
+/_practice_src/
+/*.docx
+/*.pdf
+/*.zip

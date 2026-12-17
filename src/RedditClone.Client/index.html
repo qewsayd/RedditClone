@@ -1,10 +1,14 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="ru">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>RedditClone — клон Reddit на ASP.NET 8 и React</title>
-    <script src="https://cdn.tailwindcss.com"></script>
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+    <meta name="theme-color" content="#ff5722" />
+    <link rel="icon" type="image/svg+xml" href="/mark.svg" />
+    <title>RedditClone — сообщества и обсуждения</title>
+    <script>
+      if (localStorage.getItem('theme') === 'dark') document.documentElement.dataset.theme = 'dark'
+    </script>
   </head>
   <body>
     <div id="root"></div>
